@@ -708,23 +708,77 @@ async def test_tab_never_stuck_on_blank_rows():
 async def test_autosave_roundtrip(monkeypatch, tmp_path: Path):
     import cutlist.app as app_mod
 
-    auto_file = tmp_path / "autosave.json"
-    monkeypatch.setattr(app_mod, "AUTOSAVE_PATH", auto_file)
+    auto_dir = tmp_path / "autosaves"
+    auto_dir.mkdir()
+    monkeypatch.setattr(app_mod, "AUTOSAVE_DIR", auto_dir)
 
-    app1 = CutListApp(use_autosave=True)
+    file_a = tmp_path / "alpha.json"
+    file_b = tmp_path / "beta.json"
+    base = {
+        "version": 1,
+        "stocks": [{"label": "BaseStock", "length": 900, "width": 450, "qty": 2, "price": 10, "grain": "length"}],
+        "parts": [{"label": "BasePart", "length": 300, "width": 200, "qty": 1, "grain": "none"}],
+        "settings": {"unit": "mm", "kerf": 3, "trim": 0, "cut_mode": "guillotine",
+                     "optimize_for": "waste", "effort": "balanced"},
+    }
+    file_a.write_text(json.dumps(base), encoding="utf-8")
+    file_b.write_text(json.dumps(base), encoding="utf-8")
+    hash_a = app_mod.autosave_path_for(file_a)
+    hash_b = app_mod.autosave_path_for(file_b)
+    assert hash_a.parent == auto_dir and hash_a.name.endswith(".json")
+    assert hash_a != hash_b
+
+    # Default startup is blank and writes no autosave without an open file.
+    blank = CutListApp(use_autosave=True)
+    async with blank.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0.15)
+        assert not blank.stocks and not blank.parts
+        blank.stocks = [Stock("Temp", 900, 450, 1)]
+        blank._mark_dirty()
+        assert list(auto_dir.iterdir()) == []
+
+    # Open file A, change it -> only A's hash-named autosave is written.
+    app1 = CutListApp(initial_project=str(file_a), use_autosave=True)
     async with app1.run_test(size=(120, 40)) as pilot:
-        app1.stocks = [Stock("SavedStock", 900, 450, 2, grain=Grain.WIDTH)]
-        app1.parts = [Part("SavedPart", 300, 200, 5, grain=Grain.LENGTH)]
-        app1._autosave()
-    assert auto_file.exists()
+        await wait_for_idle(app1)
+        app1.stocks = [Stock("AlphaEdited", 900, 450, 2, grain=Grain.WIDTH)]
+        app1.parts = [Part("AlphaPart", 300, 200, 5, grain=Grain.LENGTH)]
+        app1._mark_dirty()
+        assert hash_a.exists()
+        assert not hash_b.exists()
+        data = json.loads(hash_a.read_text(encoding="utf-8"))
+        assert data["stocks"][0]["label"] == "AlphaEdited"
 
-    app2 = CutListApp(use_autosave=True)
+    # Open file B -> clean (no autosave for B), no cross-contamination from A.
+    app_b = CutListApp(initial_project=str(file_b), use_autosave=True)
+    async with app_b.run_test(size=(120, 40)) as pilot:
+        await wait_for_idle(app_b)
+        assert app_b.stocks[0].label == "BaseStock"
+        assert "unsaved changes" not in app_b.query_one("#open-file-bar", Static).render().plain
+
+    # Reopen file A -> its per-file autosave is restored with dirty marker.
+    app2 = CutListApp(initial_project=str(file_a), use_autosave=True)
     async with app2.run_test(size=(120, 40)) as pilot:
         await wait_for_idle(app2)
-        assert len(app2.stocks) == 1 and app2.stocks[0].label == "SavedStock"
+        assert len(app2.stocks) == 1 and app2.stocks[0].label == "AlphaEdited"
         assert app2.stocks[0].grain is Grain.WIDTH
         assert len(app2.parts) == 1 and app2.parts[0].grain is Grain.LENGTH
+        assert "unsaved changes" in app2.query_one("#open-file-bar", Static).render().plain
         assert app2.solution is not None and app2.solution.unplaced_count == 0
+
+        # Saving clears A's autosave so a later open loads the saved file cleanly.
+        app2._save_project_cb(str(file_a))
+        await pilot.pause(0.1)
+        assert not hash_a.exists()
+        assert "unsaved changes" not in app2.query_one("#open-file-bar", Static).render().plain
+
+    # --no-autosave prevents writing even for an open file.
+    app3 = CutListApp(initial_project=str(file_a), use_autosave=False)
+    async with app3.run_test(size=(120, 40)) as pilot:
+        await wait_for_idle(app3)
+        app3.stocks = [Stock("NoAuto", 900, 450, 1)]
+        app3._mark_dirty()
+        assert not hash_a.exists()
 
 
 @pytest.mark.parametrize("mode", ["guillotine", "nest"])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from pathlib import Path
 
@@ -50,7 +51,14 @@ from cutlist.optimizer import optimize
 from cutlist.report import render_full_report
 from cutlist.units import MM, format_length, format_price, format_size
 
-AUTOSAVE_PATH = Path.home() / ".local" / "share" / "cutlist-tui" / "autosave.json"
+AUTOSAVE_DIR = Path.home() / ".local" / "share" / "cutlist-tui"
+
+
+def autosave_path_for(project_path: Path | str) -> Path:
+    """Per-project autosave file name derived from the resolved project path hash."""
+    key = str(Path(project_path).expanduser().resolve())
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+    return AUTOSAVE_DIR / f"{digest}.json"
 
 
 def make_demo() -> tuple[list[Stock], list[Part], Settings]:
@@ -396,14 +404,17 @@ class HelpScreen(ModalScreen[None]):
 
 [b]SHORTCUTS[/b]
   F5 / Ctrl+R  Optimize       F2  Cycle panes (split/results/input)   Ctrl+D  Demo
-  Ctrl+Z       Undo           Ctrl+Y / Ctrl+Shift+Z  Redo              Ctrl+Q  Quit
+  Ctrl+Z       Undo           Ctrl+Y / Ctrl+Shift+Z  Redo
   Ctrl+S       Save project   Ctrl+O  Load project JSON         Ctrl+E  Export report (.txt / .csv)
   Ctrl+X       Delete table row (when table focused)            Ctrl+Q  Quit (works everywhere)
   ? / F1       This help (Esc closes)
 
 [b]OPEN FILE & FILE EXPLORER[/b]
+• Plain startup is a blank project; use --load FILE.json or Ctrl+O to open a saved project.
 • The [b]Open:[/b] line at the top prints the current project file path (or (unsaved project)), plus • unsaved changes after edits.
 • Opening a file makes [b]Ctrl+S[/b] default to overwriting that same file.
+• Each open file has its own hash-named autosave in ~/.local/share/cutlist-tui/<hash>.json:
+  edits update it immediately, reopening the file restores unsaved changes, and Ctrl+S clears it.
 • Save / Load / Export open a file explorer: ↑/↓ browse, Enter opens a folder or picks a file,
   Backspace (or ↑ Parent) goes up, Tab reaches the Filename field (full or relative paths work).
   Project files are [b].json only[/b]; saving adds .json automatically if omitted. Esc cancels.
@@ -742,6 +753,7 @@ class CutListApp(App[None]):
         self._start_demo = demo
         self._use_autosave = use_autosave
         self._dirty = False
+        self._startup_restored_autosave = False
         self._pane_state = "auto"  # auto | both | results | input
         self._narrow = False
         self._undo_stack: list[dict] = []
@@ -750,6 +762,7 @@ class CutListApp(App[None]):
         self._kerf_before_focus: str | None = None
         self._trim_before_focus: str | None = None
         self._settings_focus_pushed: set[str] = set()
+        self._suppress_settings_values: dict[str, str] = {}
         self._selected_cut_index: int | None = None
         self._prev_marked_cut: int | None = None
         self._last_cut_source: int | None = None
@@ -868,11 +881,7 @@ class CutListApp(App[None]):
         elif self._start_demo:
             self.stocks, self.parts, self.settings = make_demo()
             self.settings.unit = MM
-        elif self._use_autosave and AUTOSAVE_PATH.exists():
-            try:
-                self._apply_project_dict(json.loads(AUTOSAVE_PATH.read_text(encoding="utf-8")))
-            except Exception:
-                pass
+        # Plain startup (no --load / --demo) is always a blank project.
 
         self.settings.unit = MM
         self._narrow = self.size.width < 118
@@ -897,7 +906,9 @@ class CutListApp(App[None]):
         self.call_after_refresh(self._clear_initial_dirty)
 
     def _clear_initial_dirty(self) -> None:
-        self._dirty = False
+        # Startup table/optimize events mark the session dirty; keep the dirty flag
+        # only if an unsaved per-file autosave was restored on load.
+        self._dirty = self._startup_restored_autosave
         self._update_summary_bar()
         self._update_open_file()
 
@@ -968,13 +979,35 @@ class CutListApp(App[None]):
         self.solution = None
 
     def _autosave(self) -> None:
-        if not self._use_autosave:
+        """Update the hash-named autosave for the currently open project file."""
+        if not self._use_autosave or self.project_path is None or not self._dirty:
             return
         try:
-            AUTOSAVE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            AUTOSAVE_PATH.write_text(json.dumps(self._project_dict(), indent=2), encoding="utf-8")
+            target = autosave_path_for(self.project_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(self._project_dict(), indent=2), encoding="utf-8")
         except Exception:
             pass
+
+    def _apply_autosave_for(self, p: Path) -> bool:
+        """Restore the per-file autosave if it exists and is newer than the file on disk."""
+        if not self._use_autosave:
+            return False
+        auto = autosave_path_for(p)
+        if not auto.exists():
+            return False
+        try:
+            auto_data = json.loads(auto.read_text(encoding="utf-8"))
+            if p.exists():
+                if auto.stat().st_mtime < p.stat().st_mtime:
+                    return False
+                disk_data = json.loads(p.read_text(encoding="utf-8"))
+                if auto_data == disk_data:
+                    return False  # autosave matches the saved file — nothing unsaved
+            self._apply_project_dict(auto_data)
+            return True
+        except Exception:
+            return False
 
     def _mark_dirty(self) -> None:
         self._dirty = True
@@ -987,8 +1020,12 @@ class CutListApp(App[None]):
 
     def _sync_settings_widgets(self) -> None:
         self.settings.unit = MM
-        self.query_one("#kerf-input", Input).value = format_length(self.settings.kerf, MM)
-        self.query_one("#trim-input", Input).value = format_length(self.settings.trim, MM)
+        self._suppress_settings_values = {
+            "kerf-input": format_length(self.settings.kerf, MM),
+            "trim-input": format_length(self.settings.trim, MM),
+        }
+        self.query_one("#kerf-input", Input).value = self._suppress_settings_values["kerf-input"]
+        self.query_one("#trim-input", Input).value = self._suppress_settings_values["trim-input"]
         self.query_one("#mode-select", Select).value = self.settings.cut_mode
         self.query_one("#opt-select", Select).value = self.settings.optimize_for
         self.query_one("#effort-select", Select).value = self.settings.effort
@@ -1047,6 +1084,7 @@ class CutListApp(App[None]):
         if wid not in ("kerf-input", "trim-input"):
             return
         self._settings_focus_pushed.discard(wid)
+        self._suppress_settings_values.clear()
         if wid == "kerf-input":
             self._kerf_before_focus = event.widget.value
         elif wid == "trim-input":
@@ -1060,6 +1098,10 @@ class CutListApp(App[None]):
         if event.value != event.input.value:
             return  # stale coalesced change event
         wid = event.input.id or ""
+        if self._suppress_settings_values.get(wid) == event.value:
+            self._suppress_settings_values.pop(wid, None)
+            return  # programmatic sync to the current setting
+        self._suppress_settings_values.clear()
         if wid not in self._settings_focus_pushed:
             snap = self._snapshot_state()
             if wid == "kerf-input" and self._kerf_before_focus is not None:
@@ -2167,6 +2209,11 @@ class CutListApp(App[None]):
             p.write_text(json.dumps(self._project_dict(), indent=2), encoding="utf-8")
             self.project_path = p.resolve()
             self._dirty = False
+            if self._use_autosave:
+                try:
+                    autosave_path_for(p).unlink(missing_ok=True)
+                except OSError:
+                    pass
             self._update_summary_bar()
             self._update_open_file()
             self.notify(f"Saved project to {p}", title="Saved")
@@ -2190,13 +2237,19 @@ class CutListApp(App[None]):
             self._push_undo()
             self._apply_project_dict(data)
             self.project_path = p.resolve()
-            self._dirty = False
+            restored = self._apply_autosave_for(p)
+            self._dirty = restored
+            if self._initial_project:
+                self._startup_restored_autosave = restored
             self._sync_settings_widgets()
             self._refresh_input_tables()
             self._update_summary_bar()
             self._update_open_file()
             self._update_sheet_views()
-            self.notify(f"Loaded project from {p.name} (mm)", title="Loaded")
+            self.notify(
+                f"Restored unsaved autosave for {p.name}" if restored else f"Loaded project from {p.name} (mm)",
+                title="Autosave restored" if restored else "Loaded",
+            )
             if self.stocks and self.parts:
                 self.action_optimize()
         except FileNotFoundError:
@@ -2281,7 +2334,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="CutList Optimizer TUI (mm)")
     parser.add_argument("--load", metavar="FILE.json", help="Load a JSON project on startup")
     parser.add_argument("--demo", action="store_true", help="Start with the built-in demo project")
-    parser.add_argument("--no-autosave", action="store_true", help="Do not load/save the autosaved session")
+    parser.add_argument("--no-autosave", action="store_true", help="Disable per-file autosave")
     args = parser.parse_args()
 
     app = CutListApp(

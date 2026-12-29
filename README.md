@@ -37,11 +37,20 @@ python3 -m pip install --user .   # installs ~/.local/bin/CutList
 
 Useful flags:
 
+- **(no flags)** — start with a **blank project** (empty Lumber and Parts tables with the blank bottom row ready to type into).
 - `--demo` — start with a built-in demo project (plywood sheets + pine boards with grain).
-- `--load project.json` — load a saved JSON project on startup.
-- `--no-autosave` — don't restore or write the automatic session backup (`~/.local/share/cutlist-tui/autosave.json`).
+- `--load project.json` — load a saved JSON project on startup (and restore its unsaved autosave, if any).
+- `--no-autosave` — disable per-file autosave reads and writes.
 
 Inside the app, **Ctrl+D** also loads the demo at any time.
+
+### Per-file autosave
+
+Each opened/saved `.json` project gets its own autosave file named after the SHA-256 hash of its resolved path in `~/.local/share/cutlist-tui/<hash>.json`.
+
+- While a file is open, **every edit immediately updates only that file's hash-named autosave** (with an `• unsaved changes` marker on the `Open:` line).
+- Reopening that file restores its unsaved changes automatically (if the autosave is newer than the file on disk); **Ctrl+S** clears that file's autosave.
+- Editing a project with no open file (blank start, `--demo`, or Ctrl+D) does **not** write an autosave — save it as a `.json` file first.
 
 ## Basic workflow
 
@@ -121,7 +130,7 @@ Inside the app, **Ctrl+D** also loads the demo at any time.
 | `F1` / `?` (Esc closes) | Help |
 | `Delete` | Clear cell (when input tables focused) |
 | `Ctrl+X` / `Ctrl+Delete` | Delete table row |
-| `Ctrl+Q` | Quit (works everywhere, including inside input fields; session is autosaved) |
+| `Ctrl+Q` | Quit (works everywhere, including inside input fields; unsaved changes are autosaved per open file) |
 
 ### Open file & file explorer
 
