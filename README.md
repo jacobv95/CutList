@@ -128,9 +128,10 @@ Inside the app, **Ctrl+D** also loads the demo at any time.
 - The **Open:** line at the top of the app prints the path of the currently open project file (or `(unsaved project)` if none), plus an `• unsaved changes` marker once you edit it. `--load FILE.json` opens that file at startup.
 - Once you open or save a file, **Save (`Ctrl+S`) defaults to overwriting that same file** — the explorer opens in its folder with its name prefilled. `Ctrl+O` and `Ctrl+E` also default to that file's location (`Ctrl+E` uses a `.txt` name).
 - **Save / Load / Export** use a proper modal file explorer:
-  - `↑` / `↓` browse folders and files (folders first; `.json` for projects, `.txt` / `.csv` for reports; **All files** toggles the filter).
+  - `↑` / `↓` browse folders and files (folders first). Project Save/Load shows **only `.json` files**; Export shows `.txt` / `.csv`.
   - `Enter` on a folder opens it; `Enter` on a file selects and confirms it (double-click works too).
   - `Backspace` (or **↑ Parent**) goes up one directory; `Tab` moves to the **Filename** field, where you can also type a full or relative path.
+  - **Saving automatically adds `.json`** if you omit the extension (or replaces a different extension with `.json`). Loading rejects non-`.json` filenames.
   - `Esc` or **Cancel** closes the explorer without changing anything.
 
 ## Tests

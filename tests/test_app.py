@@ -2063,10 +2063,15 @@ async def test_file_explorer_browse_and_open_file_bar(tmp_path: Path):
         await pilot.pause(0.15)
         assert exp.current_dir == tmp_path.resolve()
 
-        # "All files" toggle reveals non-JSON files.
-        exp.query_one("#dir-all", Button).press()
+        # Explorer is strictly .json-only (no "All files" toggle).
+        assert not exp.query("#dir-all")
+        assert not any("notes.txt" in n for n in visible_rows())
+        # Typing a non-.json filename for Load is rejected.
+        exp.query_one("#file-name-input", Input).value = "notes.txt"
+        exp.query_one("#file-name-input", Input).focus()
+        await pilot.press("enter")
         await pilot.pause(0.15)
-        assert any("notes.txt" in n for n in visible_rows())
+        assert isinstance(app.screen, FileExplorerScreen)
 
         # Enter on a JSON file row loads it and updates the open-file bar + default save path.
         names = visible_rows()
@@ -2125,3 +2130,42 @@ async def test_only_ctrl_q_quits_and_works_inside_input():
         await pilot.press("ctrl+q")
         await pilot.pause(0.2)
         assert not app.is_running
+
+
+@pytest.mark.asyncio
+async def test_save_auto_appends_json_extension(tmp_path: Path):
+    app = CutListApp(demo=True, use_autosave=False)
+    async with app.run_test(size=(140, 44)) as pilot:
+        await wait_for_idle(app)
+
+        # Save with no extension -> .json added.
+        await pilot.press("ctrl+s")
+        await pilot.pause(0.2)
+        exp = app.screen
+        assert isinstance(exp, FileExplorerScreen)
+        assert not exp.query("#dir-all")
+        inp = exp.query_one("#file-name-input", Input)
+        inp.value = str(tmp_path / "project_no_ext")
+        inp.focus()
+        await pilot.press("enter")
+        await pilot.pause(0.25)
+        assert not isinstance(app.screen, FileExplorerScreen)
+        expected = tmp_path / "project_no_ext.json"
+        assert expected.exists()
+        assert app.project_path == expected.resolve()
+        assert str(expected) in app.query_one("#open-file-bar", Static).render().plain
+
+        # Save with a non-.json extension -> replaced with .json.
+        await pilot.press("ctrl+s")
+        await pilot.pause(0.2)
+        exp = app.screen
+        assert isinstance(exp, FileExplorerScreen)
+        assert exp.query_one("#file-name-input", Input).value == "project_no_ext.json"
+        inp = exp.query_one("#file-name-input", Input)
+        inp.value = str(tmp_path / "other.txt")
+        inp.focus()
+        await pilot.press("enter")
+        await pilot.pause(0.25)
+        assert (tmp_path / "other.json").exists()
+        assert not (tmp_path / "other.txt").exists()
+        assert app.project_path == (tmp_path / "other.json").resolve()

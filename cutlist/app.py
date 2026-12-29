@@ -168,7 +168,6 @@ class FileExplorerScreen(ModalScreen[str | None]):
         self._initial = initial
         self._mode = mode
         self._confirm_label = confirm_label
-        self._show_all = False
         self.current_dir = Path.cwd()
 
     def compose(self) -> ComposeResult:
@@ -176,9 +175,9 @@ class FileExplorerScreen(ModalScreen[str | None]):
             yield Static("", id="dir-label")
             with Horizontal(id="explorer-tools"):
                 yield Button("↑ Parent", id="dir-up", compact=True)
-                yield Button("All files", id="dir-all", compact=True)
                 yield Static(
-                    "↑↓ browse · Enter select · Backspace up · Tab name",
+                    "↑↓ browse · Enter select · Backspace up · Tab name · "
+                    + (".json only" if self._mode in ("load", "save") else ".txt / .csv only"),
                     id="explorer-hint",
                 )
             yield DataTable(id="file-list", cursor_type="row", show_header=False)
@@ -209,8 +208,6 @@ class FileExplorerScreen(ModalScreen[str | None]):
         inp.cursor_position = len(inp.value)
 
     def _accept(self, path: Path) -> bool:
-        if self._show_all:
-            return True
         return path.suffix.lower() in self.FILE_SUFFIXES.get(self._mode, set())
 
     def _browse(self, directory: Path) -> None:
@@ -265,6 +262,13 @@ class FileExplorerScreen(ModalScreen[str | None]):
         if p.is_dir():
             self._browse(p)
             return
+        allowed = self.FILE_SUFFIXES.get(self._mode, set())
+        if allowed and p.suffix.lower() not in allowed:
+            if self._mode == "save":
+                p = p.with_suffix(".json")
+            else:
+                self.notify(f"Only {', '.join(sorted(allowed))} files are allowed.", severity="error")
+                return
         self.dismiss(str(p))
 
     @on(DataTable.RowHighlighted, "#file-list")
@@ -292,12 +296,6 @@ class FileExplorerScreen(ModalScreen[str | None]):
     @on(Button.Pressed, "#dir-up")
     def _dir_up(self) -> None:
         self._browse(self.current_dir.parent)
-
-    @on(Button.Pressed, "#dir-all")
-    def _toggle_all(self) -> None:
-        self._show_all = not self._show_all
-        self.query_one("#dir-all", Button).label = "Filtered" if self._show_all else "All files"
-        self._browse(self.current_dir)
 
     @on(Button.Pressed, "#file-confirm")
     def _confirm_button(self) -> None:
@@ -407,8 +405,8 @@ class HelpScreen(ModalScreen[None]):
 • The [b]Open:[/b] line at the top prints the current project file path (or (unsaved project)), plus • unsaved changes after edits.
 • Opening a file makes [b]Ctrl+S[/b] default to overwriting that same file.
 • Save / Load / Export open a file explorer: ↑/↓ browse, Enter opens a folder or picks a file,
-  Backspace (or ↑ Parent) goes up, Tab reaches the Filename field (full or relative paths work),
-  All files toggles the extension filter, Esc cancels.
+  Backspace (or ↑ Parent) goes up, Tab reaches the Filename field (full or relative paths work).
+  Project files are [b].json only[/b]; saving adds .json automatically if omitted. Esc cancels.
 """
 
     def compose(self) -> ComposeResult:
@@ -2162,6 +2160,8 @@ class CutListApp(App[None]):
         if not path_str:
             return
         p = Path(path_str).expanduser()
+        if p.suffix.lower() != ".json":
+            p = p.with_suffix(".json")
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(self._project_dict(), indent=2), encoding="utf-8")
