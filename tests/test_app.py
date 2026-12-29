@@ -11,7 +11,7 @@ import pytest
 from textual.coordinate import Coordinate
 from textual.widgets import Button, DataTable, Input, OptionList, Select, Static
 
-from cutlist.app import CutListApp, FilePromptScreen, HelpScreen
+from cutlist.app import CutListApp, FileExplorerScreen, HelpScreen
 from cutlist.canvas import BG, PART_COLORS, CutDiagram
 from cutlist.editable_table import EditableTable
 from cutlist.models import Grain, Part, Stock
@@ -455,11 +455,17 @@ async def test_help_modal_save_load_and_export(tmp_path: Path):
         proj_path = tmp_path / "proj.json"
         await pilot.press("ctrl+s")
         await pilot.pause(0.2)
-        assert isinstance(app.screen, FilePromptScreen)
-        app.screen.query_one("#file-path-input", Input).value = str(proj_path)
+        assert isinstance(app.screen, FileExplorerScreen)
+        # First save defaults to cutlist-project.json in cwd.
+        assert app.screen.query_one("#file-name-input", Input).value == "cutlist-project.json"
+        inp = app.screen.query_one("#file-name-input", Input)
+        inp.value = str(proj_path)
+        inp.focus()
         await pilot.press("enter")
         await pilot.pause(0.3)
         assert proj_path.exists()
+        assert app.project_path == proj_path.resolve()
+        assert str(proj_path) in app.query_one("#open-file-bar", Static).render().plain
         data = json.loads(proj_path.read_text(encoding="utf-8"))
         assert len(data["stocks"]) == 2 and len(data["parts"]) == 8
         assert data["settings"]["unit"] == "mm"
@@ -468,19 +474,37 @@ async def test_help_modal_save_load_and_export(tmp_path: Path):
         app.parts.clear()
         await pilot.press("ctrl+o")
         await pilot.pause(0.2)
-        assert isinstance(app.screen, FilePromptScreen)
-        app.screen.query_one("#file-path-input", Input).value = str(proj_path)
+        assert isinstance(app.screen, FileExplorerScreen)
+        # Save path has become the Load default (open file's dir + name).
+        assert app.screen.current_dir == tmp_path.resolve()
+        assert app.screen.query_one("#file-name-input", Input).value == "proj.json"
+        inp = app.screen.query_one("#file-name-input", Input)
+        inp.value = str(proj_path)
+        inp.focus()
         await pilot.press("enter")
         await pilot.pause(0.2)
         await wait_for_idle(app)
         assert len(app.stocks) == 2 and len(app.parts) == 8
         assert app.query_one("#stock-table", EditableTable).row_count == 3
+        assert app.project_path == proj_path.resolve()
+
+        # After loading, Save again defaults to that same loaded file (overwrite).
+        await pilot.press("ctrl+s")
+        await pilot.pause(0.2)
+        assert isinstance(app.screen, FileExplorerScreen)
+        assert app.screen.current_dir == tmp_path.resolve()
+        assert app.screen.query_one("#file-name-input", Input).value == "proj.json"
+        await pilot.press("escape")
+        await pilot.pause(0.1)
 
         txt_path = tmp_path / "plan.txt"
         await pilot.press("ctrl+e")
         await pilot.pause(0.2)
-        assert isinstance(app.screen, FilePromptScreen)
-        app.screen.query_one("#file-path-input", Input).value = str(txt_path)
+        assert isinstance(app.screen, FileExplorerScreen)
+        assert app.screen.query_one("#file-name-input", Input).value == "proj.txt"
+        inp = app.screen.query_one("#file-name-input", Input)
+        inp.value = str(txt_path)
+        inp.focus()
         await pilot.press("enter")
         await pilot.pause(0.2)
         txt = txt_path.read_text(encoding="utf-8")
@@ -1982,3 +2006,122 @@ async def test_diagram_pane_arrow_flow_and_diagram_never_focused(size: tuple[int
             await pilot.pause(0.02)
             assert app.focused is not diag
             assert not isinstance(app.focused, CutDiagram)
+
+
+@pytest.mark.asyncio
+async def test_file_explorer_browse_and_open_file_bar(tmp_path: Path):
+    sub = tmp_path / "projects"
+    sub.mkdir()
+    p1 = tmp_path / "first.json"
+    p2 = sub / "second.json"
+    notes = tmp_path / "notes.txt"
+    proj_data = {
+        "version": 1,
+        "stocks": [{"label": "Oak", "length": 1200, "width": 600, "qty": 2, "price": 30, "grain": "length"}],
+        "parts": [{"label": "Panel", "length": 500, "width": 300, "qty": 1, "grain": "none"}],
+        "settings": {"unit": "mm", "kerf": 3, "trim": 0, "cut_mode": "guillotine",
+                     "optimize_for": "waste", "effort": "balanced"},
+    }
+    p1.write_text(json.dumps(proj_data), encoding="utf-8")
+    proj_data["stocks"][0]["label"] = "Walnut"
+    p2.write_text(json.dumps(proj_data), encoding="utf-8")
+    notes.write_text("ignore me", encoding="utf-8")
+
+    app = CutListApp(initial_project=str(p1), use_autosave=False)
+    async with app.run_test(size=(140, 44)) as pilot:
+        await wait_for_idle(app)
+        bar = app.query_one("#open-file-bar", Static)
+        assert str(p1) in bar.render().plain
+        assert app.project_path == p1.resolve()
+        assert app.stocks[0].label == "Oak"
+
+        def visible_rows() -> list[str]:
+            tbl = app.screen.query_one("#file-list", DataTable)
+            return [str(tbl.get_row_at(i)[0].plain) for i in range(tbl.row_count)]
+
+        # Ctrl+O opens the file explorer in the loaded file's directory.
+        await pilot.press("ctrl+o")
+        await pilot.pause(0.2)
+        exp = app.screen
+        assert isinstance(exp, FileExplorerScreen)
+        assert exp.current_dir == tmp_path.resolve()
+        assert exp.query_one("#file-name-input", Input).value == "first.json"
+        names = visible_rows()
+        assert any("projects/" in n for n in names)
+        assert any("first.json" in n for n in names)
+        assert any("second.json" in n for n in names) is False
+        assert not any("notes.txt" in n for n in names)
+
+        # Enter on the directory row browses into it; Backspace returns to parent.
+        dir_row = next(i for i, n in enumerate(names) if "projects/" in n)
+        exp.query_one("#file-list", DataTable).move_cursor(row=dir_row, animate=False)
+        await pilot.press("enter")
+        await pilot.pause(0.15)
+        assert exp.current_dir == sub.resolve()
+        assert any("second.json" in n for n in visible_rows())
+        await pilot.press("backspace")
+        await pilot.pause(0.15)
+        assert exp.current_dir == tmp_path.resolve()
+
+        # "All files" toggle reveals non-JSON files.
+        exp.query_one("#dir-all", Button).press()
+        await pilot.pause(0.15)
+        assert any("notes.txt" in n for n in visible_rows())
+
+        # Enter on a JSON file row loads it and updates the open-file bar + default save path.
+        names = visible_rows()
+        file_row = next(i for i, n in enumerate(names) if "first.json" in n)
+        exp.query_one("#file-list", DataTable).move_cursor(row=file_row, animate=False)
+        await pilot.press("enter")
+        await pilot.pause(0.25)
+        await wait_for_idle(app)
+        assert not isinstance(app.screen, FileExplorerScreen)
+        assert app.project_path == p1.resolve()
+        assert str(p1) in bar.render().plain
+        assert app.stocks[0].label == "Oak"
+
+        # Editing marks the open file dirty; saving back to the same path clears it.
+        app.stocks[0].label = "Edited Oak"
+        app._mark_dirty()
+        assert "unsaved changes" in bar.render().plain
+        await pilot.press("ctrl+s")
+        await pilot.pause(0.2)
+        save_exp = app.screen
+        assert isinstance(save_exp, FileExplorerScreen)
+        assert save_exp.current_dir == tmp_path.resolve()
+        save_inp = save_exp.query_one("#file-name-input", Input)
+        assert save_inp.value == "first.json"
+        save_inp.focus()
+        await pilot.press("enter")
+        await pilot.pause(0.2)
+        assert json.loads(p1.read_text(encoding="utf-8"))["stocks"][0]["label"] == "Edited Oak"
+        assert "unsaved changes" not in bar.render().plain
+        assert app.project_path == p1.resolve()
+
+
+@pytest.mark.asyncio
+async def test_only_ctrl_q_quits_and_works_inside_input():
+    app = CutListApp(demo=True, use_autosave=False)
+    async with app.run_test(size=(140, 44)) as pilot:
+        await wait_for_idle(app)
+        st_tbl = app.query_one("#stock-table", EditableTable)
+        st_tbl.focus()
+        st_tbl.move_cursor(row=0, column=0, animate=False)
+        await pilot.pause(0.05)
+
+        # 'q' is no longer a quit key anywhere.
+        await pilot.press("q")
+        await pilot.pause(0.05)
+        assert app.is_running
+        await pilot.press("escape")
+        await pilot.pause(0.05)
+        assert app.is_running
+
+        # Ctrl+Q quits even while an input editor is focused.
+        st_tbl.move_cursor(row=0, column=1, animate=False)
+        await pilot.press("enter")
+        await pilot.pause(0.05)
+        assert st_tbl._editing_coord is not None
+        await pilot.press("ctrl+q")
+        await pilot.pause(0.2)
+        assert not app.is_running

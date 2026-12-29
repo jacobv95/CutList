@@ -72,67 +72,236 @@ def make_demo() -> tuple[list[Stock], list[Part], Settings]:
     return stocks, parts, settings
 
 
-class FilePromptScreen(ModalScreen[str | None]):
-    """Simple modal asking for a file path."""
+class FileExplorerScreen(ModalScreen[str | None]):
+    """Modal file explorer for loading, saving and exporting projects."""
 
     DEFAULT_CSS = """
-    FilePromptScreen {
+    FileExplorerScreen {
         align: center middle;
-        background: $background 60%;
+        background: $background 70%;
     }
-    #file-dialog {
-        width: 70;
-        height: auto;
-        border: round $primary;
-        background: $surface;
-        padding: 1 2;
+    #explorer-box {
+        width: 92;
+        height: 24;
+        max-width: 96%;
+        max-height: 90%;
+        border: round #4cc9f0;
+        background: #1b202b;
+        padding: 0 1;
         border-title-color: #f0f4ff;
-        border-title-background: #2a364d;
+        border-title-background: #274b63;
         border-title-style: bold;
     }
-    #file-dialog Label {
-        margin-bottom: 1;
+    #dir-label {
+        height: 1;
+        color: #4cc9f0;
+        text-style: bold;
+        background: #232c3d;
+        padding: 0 1;
     }
-    #file-dialog .btn-row {
+    #explorer-tools {
+        height: auto;
+        align-horizontal: left;
+        margin: 1 0 0 0;
+    }
+    #explorer-tools Button {
+        margin-right: 2;
+        min-width: 11;
+    }
+    #explorer-hint {
+        width: 1fr;
+        height: 3;
+        content-align: left middle;
+        color: #94a3bd;
+    }
+    #file-list {
+        height: 1fr;
+        min-height: 4;
+        border: round #4a5d78;
+        background: #161a22;
+        margin: 0;
+    }
+    #file-list:focus {
+        border: round #4cc9f0;
+    }
+    #explorer-name-row {
+        height: auto;
+        margin-top: 1;
+        align-horizontal: left;
+    }
+    #file-name-label {
+        width: 10;
+        height: 3;
+        content-align: right middle;
+        color: #c8d0e0;
+    }
+    #file-name-input {
+        width: 1fr;
+        height: 3;
+    }
+    #explorer-box .btn-row {
         height: auto;
         margin-top: 1;
         align-horizontal: right;
     }
-    #file-dialog Button {
+    #explorer-box .btn-row Button {
         margin-left: 2;
         min-width: 12;
     }
     """
 
-    def __init__(self, title: str, prompt: str, initial: str, confirm_label: str = "OK") -> None:
+    FILE_SUFFIXES = {
+        "load": {".json"},
+        "save": {".json"},
+        "export": {".txt", ".csv"},
+    }
+
+    def __init__(
+        self,
+        title: str,
+        initial: str,
+        mode: str = "load",
+        confirm_label: str = "OK",
+    ) -> None:
         super().__init__()
         self._title = title
-        self._prompt = prompt
         self._initial = initial
+        self._mode = mode
         self._confirm_label = confirm_label
+        self._show_all = False
+        self.current_dir = Path.cwd()
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="file-dialog"):
-            yield Label(self._title, id="file-title")
-            yield Label(self._prompt)
-            yield Input(value=self._initial, id="file-path-input")
+        with Vertical(id="explorer-box"):
+            yield Static("", id="dir-label")
+            with Horizontal(id="explorer-tools"):
+                yield Button("↑ Parent", id="dir-up", compact=True)
+                yield Button("All files", id="dir-all", compact=True)
+                yield Static(
+                    "↑↓ browse · Enter select · Backspace up · Tab name",
+                    id="explorer-hint",
+                )
+            yield DataTable(id="file-list", cursor_type="row", show_header=False)
+            with Horizontal(id="explorer-name-row"):
+                yield Static("Filename:", id="file-name-label")
+                yield Input(value="", id="file-name-input")
             with Horizontal(classes="btn-row"):
                 yield Button("Cancel", id="file-cancel", compact=True)
                 yield Button(self._confirm_label, id="file-confirm", variant="primary", compact=True)
 
     def on_mount(self) -> None:
-        self.query_one("#file-title", Label).border_title = self._title
-        inp = self.query_one("#file-path-input", Input)
-        self.set_focus(inp)
+        self.query_one("#explorer-box").border_title = self._title
+        raw = Path(self._initial).expanduser()
+        if raw.is_dir():
+            self.current_dir = raw.resolve()
+            initial_name = ""
+        else:
+            parent = raw.parent if raw.parent.is_dir() else Path.cwd()
+            self.current_dir = parent.resolve()
+            initial_name = raw.name
+        inp = self.query_one("#file-name-input", Input)
+        inp.value = initial_name
+        tbl = self.query_one("#file-list", DataTable)
+        tbl.clear(columns=True)
+        tbl.add_column("Name")
+        self._browse(self.current_dir)
+        self.set_focus(self.query_one("#file-list", DataTable))
         inp.cursor_position = len(inp.value)
 
-    @on(Input.Submitted, "#file-path-input")
+    def _accept(self, path: Path) -> bool:
+        if self._show_all:
+            return True
+        return path.suffix.lower() in self.FILE_SUFFIXES.get(self._mode, set())
+
+    def _browse(self, directory: Path) -> None:
+        try:
+            directory = directory.resolve()
+        except OSError:
+            return
+        self.current_dir = directory
+        self.query_one("#dir-label", Static).update(f" Directory: {directory}")
+        tbl = self.query_one("#file-list", DataTable)
+        tbl.clear()
+        entries: list[tuple[str, Path]] = []
+        try:
+            for child in directory.iterdir():
+                if child.name.startswith("."):
+                    continue
+                try:
+                    if child.is_dir():
+                        entries.append(("dir", child))
+                    elif child.is_file() and self._accept(child):
+                        entries.append(("file", child))
+                except OSError:
+                    continue
+        except OSError as exc:
+            self.query_one("#explorer-hint", Static).update(f"Cannot read directory: {exc}")
+            return
+        entries.sort(key=lambda e: (0 if e[0] == "dir" else 1, e[1].name.lower()))
+        for kind, child in entries:
+            label = Text(f"▸ {child.name}/", style="bold #4cc9f0") if kind == "dir" else Text(f"  {child.name}")
+            tbl.add_row(label, key=str(child))
+        if tbl.row_count:
+            tbl.move_cursor(row=0, animate=False)
+        tbl.focus()
+
+    def _path_for_key(self, row_key) -> Path | None:
+        if row_key is None or row_key.value is None:
+            return None
+        return Path(str(row_key.value))
+
+    def _target_path(self) -> Path | None:
+        txt = self.query_one("#file-name-input", Input).value.strip()
+        if not txt:
+            return None
+        p = Path(txt).expanduser()
+        return p if p.is_absolute() else self.current_dir / p
+
+    def _confirm(self) -> None:
+        p = self._target_path()
+        if p is None:
+            self.notify("Enter a file name or choose a file.", severity="warning")
+            return
+        if p.is_dir():
+            self._browse(p)
+            return
+        self.dismiss(str(p))
+
+    @on(DataTable.RowHighlighted, "#file-list")
+    def _row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        path = self._path_for_key(event.row_key)
+        if path is not None and path.is_file():
+            self.query_one("#file-name-input", Input).value = path.name
+
+    @on(DataTable.RowSelected, "#file-list")
+    def _row_selected(self, event: DataTable.RowSelected) -> None:
+        path = self._path_for_key(event.row_key)
+        if path is None:
+            self.query_one("#file-name-input", Input).focus()
+            return
+        if path.is_dir():
+            self._browse(path)
+        else:
+            self.query_one("#file-name-input", Input).value = path.name
+            self._confirm()
+
+    @on(Input.Submitted, "#file-name-input")
     def _submit(self) -> None:
-        self.dismiss(self.query_one("#file-path-input", Input).value.strip() or None)
+        self._confirm()
+
+    @on(Button.Pressed, "#dir-up")
+    def _dir_up(self) -> None:
+        self._browse(self.current_dir.parent)
+
+    @on(Button.Pressed, "#dir-all")
+    def _toggle_all(self) -> None:
+        self._show_all = not self._show_all
+        self.query_one("#dir-all", Button).label = "Filtered" if self._show_all else "All files"
+        self._browse(self.current_dir)
 
     @on(Button.Pressed, "#file-confirm")
-    def _confirm(self) -> None:
-        self.dismiss(self.query_one("#file-path-input", Input).value.strip() or None)
+    def _confirm_button(self) -> None:
+        self._confirm()
 
     @on(Button.Pressed, "#file-cancel")
     def _cancel(self) -> None:
@@ -140,7 +309,12 @@ class FilePromptScreen(ModalScreen[str | None]):
 
     def on_key(self, event) -> None:
         if event.key == "escape":
+            event.stop()
             self.dismiss(None)
+        elif event.key == "backspace" and isinstance(self.focused, DataTable):
+            event.stop()
+            event.prevent_default()
+            self._browse(self.current_dir.parent)
 
 
 class HelpScreen(ModalScreen[None]):
@@ -226,8 +400,15 @@ class HelpScreen(ModalScreen[None]):
   F5 / Ctrl+R  Optimize       F2  Cycle panes (split/results/input)   Ctrl+D  Demo
   Ctrl+Z       Undo           Ctrl+Y / Ctrl+Shift+Z  Redo              Ctrl+Q  Quit
   Ctrl+S       Save project   Ctrl+O  Load project JSON         Ctrl+E  Export report (.txt / .csv)
-  Ctrl+X       Delete table row (when table focused)            q       Quit (when not typing)
+  Ctrl+X       Delete table row (when table focused)            Ctrl+Q  Quit (works everywhere)
   ? / F1       This help (Esc closes)
+
+[b]OPEN FILE & FILE EXPLORER[/b]
+• The [b]Open:[/b] line at the top prints the current project file path (or (unsaved project)), plus • unsaved changes after edits.
+• Opening a file makes [b]Ctrl+S[/b] default to overwriting that same file.
+• Save / Load / Export open a file explorer: ↑/↓ browse, Enter opens a folder or picks a file,
+  Backspace (or ↑ Parent) goes up, Tab reaches the Filename field (full or relative paths work),
+  All files toggles the extension filter, Esc cancels.
 """
 
     def compose(self) -> ComposeResult:
@@ -239,7 +420,7 @@ class HelpScreen(ModalScreen[None]):
         self.query_one("#help-box").border_title = f"CutList Optimizer v{__version__} — Help"
 
     def on_key(self, event) -> None:
-        if event.key in ("escape", "q", "f1", "question_mark"):
+        if event.key in ("escape", "f1", "question_mark"):
             self.dismiss(None)
 
     @on(Button.Pressed, "#help-close")
@@ -271,8 +452,7 @@ class CutListApp(App[None]):
         Binding("ctrl+e", "export_report", "Export", show=False),
         Binding("f1", "help", "Help"),
         Binding("question_mark", "help", "Help", show=False),
-        Binding("ctrl+q", "quit_app", "Quit", show=False),
-        Binding("q", "quit_app", "Quit"),
+        Binding("ctrl+q", "quit_app", "Quit", priority=True),
     ]
 
     DEFAULT_CSS = """
@@ -280,6 +460,13 @@ class CutListApp(App[None]):
         layout: vertical;
         background: #161a22;
         overflow: hidden;
+    }
+    #open-file-bar {
+        height: 1;
+        width: 100%;
+        background: #232c3d;
+        color: #f0f4ff;
+        padding: 0 1;
     }
     #main-split {
         height: 1fr;
@@ -571,11 +758,13 @@ class CutListApp(App[None]):
         self._syncing_cut_list = False
         self._selected_part_index: int | None = None
         self.last_validation_errors: list[str] = []
+        self.project_path: Path | None = None
 
     # ------------------------------------------------------------------ layout
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
+        yield Static("", id="open-file-bar")
         with Horizontal(id="main-split"):
             with Vertical(id="input-panel"):
                 yield Static("", id="stock-caption", classes="sec-caption")
@@ -695,8 +884,9 @@ class CutListApp(App[None]):
         self._trim_before_focus = self.query_one("#trim-input", Input).value
         self._refresh_input_tables()
         self._update_summary_bar()
+        self._update_open_file()
         self._update_sheet_views()
-        # Startup/demo data loads are the baseline — start with an empty undo history.
+        # Startup/demo data loads are the baseline — start clean with an empty undo history.
         self._undo_stack.clear()
         self._redo_stack.clear()
 
@@ -706,6 +896,12 @@ class CutListApp(App[None]):
         self._apply_pane_state()
         if self.stocks and self.parts:
             self.action_optimize()
+        self.call_after_refresh(self._clear_initial_dirty)
+
+    def _clear_initial_dirty(self) -> None:
+        self._dirty = False
+        self._update_summary_bar()
+        self._update_open_file()
 
     def on_unmount(self) -> None:
         self._autosave()
@@ -786,6 +982,7 @@ class CutListApp(App[None]):
         self._dirty = True
         if self.is_mounted:
             self._update_summary_bar()
+            self._update_open_file()
         self._autosave()
 
     # ------------------------------------------------------------ settings UI
@@ -982,6 +1179,27 @@ class CutListApp(App[None]):
                 title="Stock shortage",
                 severity="warning",
             )
+
+    # ------------------------------------------------------- open file display
+
+    def _update_open_file(self) -> None:
+        if not self.is_mounted:
+            return
+        bar = self.query_one("#open-file-bar", Static)
+        t = Text()
+        t.append("Open: ", style="bold #4cc9f0")
+        if self.project_path is None:
+            t.append("(unsaved project)", style="#94a3bd")
+        else:
+            path_str = str(self.project_path)
+            max_len = max(20, self.size.width - 44)
+            if len(path_str) > max_len:
+                path_str = "…" + path_str[-(max_len - 1):]
+            t.append(path_str, style="bold #f0f4ff")
+        if self._dirty:
+            t.append("  • unsaved changes", style="bold #ffb86c")
+        t.append("   Ctrl+O: open  ·  Ctrl+S: save", style="#8492ab")
+        bar.update(t)
 
     # --------------------------------------------------------- results view
 
@@ -1655,6 +1873,7 @@ class CutListApp(App[None]):
         return "#5c677d"
 
     def on_resize(self) -> None:
+        self._update_open_file()
         narrow = self.size.width < 118
         if narrow != self._narrow:
             self._narrow = narrow
@@ -1695,8 +1914,12 @@ class CutListApp(App[None]):
         self._push_undo()
         self.stocks, self.parts, self.settings = make_demo()
         self.settings.unit = MM
+        self.project_path = None
+        self._dirty = False
         self._sync_settings_widgets()
         self._refresh_input_tables()
+        self._update_summary_bar()
+        self._update_open_file()
         self.action_optimize()
 
     # Legacy ESC+digit sequences decode to printable Unicode keys on xterm/VTE
@@ -1917,11 +2140,14 @@ class CutListApp(App[None]):
         self._autosave()
         self.exit()
 
+    def _default_project_path(self) -> str:
+        """Default file for Save / Load: the open file once one has been loaded or saved."""
+        return str(self.project_path) if self.project_path else str(Path.cwd() / "cutlist-project.json")
+
     def action_save_project(self) -> None:
         self._read_or_ignore_settings()
-        default = str(Path.cwd() / "cutlist-project.json")
         self.push_screen(
-            FilePromptScreen("Save project", "Enter path for JSON project file:", default, "Save"),
+            FileExplorerScreen("Save project", self._default_project_path(), "save", "Save"),
             self._save_project_cb,
         )
 
@@ -1939,14 +2165,17 @@ class CutListApp(App[None]):
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(self._project_dict(), indent=2), encoding="utf-8")
+            self.project_path = p.resolve()
+            self._dirty = False
+            self._update_summary_bar()
+            self._update_open_file()
             self.notify(f"Saved project to {p}", title="Saved")
         except Exception as exc:
             self.notify(f"Could not save file: {exc}", title="Save failed", severity="error")
 
     def action_load_project(self) -> None:
-        default = str(Path.cwd() / "cutlist-project.json")
         self.push_screen(
-            FilePromptScreen("Load project", "Path to a saved JSON project file:", default, "Load"),
+            FileExplorerScreen("Load project", self._default_project_path(), "load", "Load"),
             self._load_project_cb,
         )
 
@@ -1960,9 +2189,12 @@ class CutListApp(App[None]):
             data = json.loads(p.read_text(encoding="utf-8"))
             self._push_undo()
             self._apply_project_dict(data)
+            self.project_path = p.resolve()
+            self._dirty = False
             self._sync_settings_widgets()
             self._refresh_input_tables()
             self._update_summary_bar()
+            self._update_open_file()
             self._update_sheet_views()
             self.notify(f"Loaded project from {p.name} (mm)", title="Loaded")
             if self.stocks and self.parts:
@@ -1978,14 +2210,9 @@ class CutListApp(App[None]):
         if self.solution is None:
             self.notify("Run Optimize (F5) first so there is a cut plan to export.", title="Nothing to export", severity="warning")
             return
-        default = str(Path.cwd() / "cutlist-plan.txt")
+        default = str(self.project_path.with_suffix(".txt")) if self.project_path else str(Path.cwd() / "cutlist-plan.txt")
         self.push_screen(
-            FilePromptScreen(
-                "Export cut plan",
-                "Enter path (.txt for printable report, .csv for spreadsheet cut list):",
-                default,
-                "Export",
-            ),
+            FileExplorerScreen("Export cut plan", default, "export", "Export"),
             self._export_cb,
         )
 

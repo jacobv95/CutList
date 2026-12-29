@@ -116,12 +116,22 @@ Inside the app, **Ctrl+D** also loads the demo at any time.
 | `Ctrl+Z` | Undo last edit (tables, kerf/trim, dropdowns) |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo |
 | `Ctrl+D` | Load demo project |
-| `Ctrl+S` / `Ctrl+O` | Save / load project JSON |
-| `Ctrl+E` | Export printable report (`.txt`) or spreadsheet (`.csv`), both in mm |
+| `Ctrl+S` / `Ctrl+O` | Save / load project JSON via the **file explorer** |
+| `Ctrl+E` | Export printable report (`.txt`) or spreadsheet (`.csv`), both in mm, via the file explorer |
 | `F1` / `?` (Esc closes) | Help |
 | `Delete` | Clear cell (when input tables focused) |
 | `Ctrl+X` / `Ctrl+Delete` | Delete table row |
-| `q` / `Ctrl+Q` | Quit (`q` when not typing in a field; session is autosaved) |
+| `Ctrl+Q` | Quit (works everywhere, including inside input fields; session is autosaved) |
+
+### Open file & file explorer
+
+- The **Open:** line at the top of the app prints the path of the currently open project file (or `(unsaved project)` if none), plus an `• unsaved changes` marker once you edit it. `--load FILE.json` opens that file at startup.
+- Once you open or save a file, **Save (`Ctrl+S`) defaults to overwriting that same file** — the explorer opens in its folder with its name prefilled. `Ctrl+O` and `Ctrl+E` also default to that file's location (`Ctrl+E` uses a `.txt` name).
+- **Save / Load / Export** use a proper modal file explorer:
+  - `↑` / `↓` browse folders and files (folders first; `.json` for projects, `.txt` / `.csv` for reports; **All files** toggles the filter).
+  - `Enter` on a folder opens it; `Enter` on a file selects and confirms it (double-click works too).
+  - `Backspace` (or **↑ Parent**) goes up one directory; `Tab` moves to the **Filename** field, where you can also type a full or relative path.
+  - `Esc` or **Cancel** closes the explorer without changing anything.
 
 ## Tests
 
