@@ -2223,3 +2223,63 @@ async def test_save_auto_appends_json_extension(tmp_path: Path):
         assert (tmp_path / "other.json").exists()
         assert not (tmp_path / "other.txt").exists()
         assert app.project_path == (tmp_path / "other.json").resolve()
+
+
+@pytest.mark.asyncio
+async def test_settings_tab_cycles_through_all_solver_controls():
+    app = CutListApp(demo=True, use_autosave=False)
+    async with app.run_test(size=(140, 44)) as pilot:
+        await wait_for_idle(app)
+        await pilot.press("alt+4")
+        await pilot.pause(0.08)
+        assert app.focused is app.query_one("#kerf-input", Input)
+        expected = ["trim-input", "mode-select", "opt-select", "effort-select"]
+        for wid in expected:
+            await pilot.press("tab")
+            await pilot.pause(0.06)
+            assert app.focused is not None and app.focused.id == wid, (wid, app.focused)
+            if wid.endswith("-select"):
+                # Focused Select must be visibly highlighted, not look identical to unfocused ones.
+                cur = app.focused.query_one("SelectCurrent")
+                other = next(
+                    s.query_one("SelectCurrent")
+                    for s in app.query("Select")
+                    if s.id != wid
+                )
+                assert cur.styles.background != other.styles.background
+
+
+@pytest.mark.asyncio
+async def test_trim_edge_cuts_highlight_red_lines():
+    from cutlist.canvas import CUT_LINE_COLOR
+    from cutlist.models import Settings
+    from cutlist.optimizer import optimize
+
+    stocks = [Stock("Ply", 1000, 600, 1)]
+    parts = [Part("A", 300, 200, 4)]
+    sol = optimize(stocks, parts, Settings(kerf=3.0, trim=20.0, effort="fast"))
+    sp = sol.sheets[0]
+    assert len(sp.cuts) >= 4
+
+    d = CutDiagram()
+    d.set_sheet(sp, MM, kerf=3.0, trim=20.0)
+    w, h = 80, 30
+    _, _, sx, sy = d._sheet_pixel_size(80 - 8 - 3, (30 - 2 - 2) * 2, 1000, 600)
+    left_pad, top_pad = 8, 2
+    for idx, (step, direction, mm_pos) in enumerate(
+        [(sp.cuts[0], "H", 20.0), (sp.cuts[1], "H", 580.0),
+         (sp.cuts[2], "V", 20.0), (sp.cuts[3], "V", 980.0)]
+    ):
+        assert step.direction == direction
+        assert step.cut_position_global() == pytest.approx(mm_pos)
+        d.set_cut_highlight(step, label=f"Cut {idx + 1}")
+        grid = d._build_grid(w, h)
+        red = [(r, c) for r in range(h) for c in range(w)
+               if CUT_LINE_COLOR in (grid[r][c][1], grid[r][c][2])]
+        assert red, f"no red line for trim cut {idx + 1}"
+        if direction == "H":
+            want_row = top_pad + int(round(mm_pos * sy)) // 2
+            assert any(r == want_row for r, _ in red), (idx, want_row, red[:10])
+        else:
+            want_col = left_pad + int(round(mm_pos * sx))
+            assert any(c == want_col for _, c in red), (idx, want_col, red[:10])

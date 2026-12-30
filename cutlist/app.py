@@ -388,7 +388,8 @@ class HelpScreen(ModalScreen[None]):
 • [b]Parts on Sheet tab[/b]: highlight or click a row (or press ↑/↓ in the parts table) to draw a bright [b]gold frame[/b] around that part on the diagram and show ALL its coordinates in the [b]global coordinate system[/b] (top-left X,Y from sheet 0,0, bottom-right X,Y, X/Y spans, size and center, all in mm). Press [b]Esc[/b] in the parts table to clear the part highlight. Cut and part highlights never appear together.
 • [b]Nesting (CNC)[/b]: MaxRects packing (non-guillotine); use the Parts on Sheet coordinates and gold part highlight.
 • [b]Kerf[/b] = saw blade thickness (mm) removed per cut. [b]Trim[/b] = margin (mm) trimmed off each stock edge.
-  Both live in the [b]Settings[/b] pane (bottom of the left column). Both kerf and trim draw in solid [b]black[/b].
+  Both live in the [b]Settings[/b] pane (bottom of the left column); press [b]Alt+4[/b] and [b]Tab[/b] to move from Kerf → Trim → Cut mode → Goal → Effort. Both kerf and trim draw in solid [b]black[/b].
+  With Trim > 0, the first four Cut Sequence steps are the edge-trim cuts (top, bottom, left, right).
 • Saw kerf is drawn as one uniform thin black channel on every cut joint (never doubled or randomly missing).
 • [b]Offcuts[/b] (leftover uncut lumber) are drawn in a warm wood/lumber background color with their mm sizes.
 • Diagrams have [b]no drawn borders[/b] around parts — touching pieces get contrasting colors.
@@ -717,10 +718,18 @@ class CutListApp(App[None]):
         height: 1;
         border: none;
         padding: 0 1;
+        background: #34425e;
     }
     #settings-pane Select:focus {
         border: none;
         background: #48608c;
+    }
+    #settings-pane Select:focus > SelectCurrent {
+        background: #48608c;
+        color: #ffffff;
+    }
+    #settings-pane Select:focus > SelectCurrent > Static#label {
+        color: #ffffff;
     }
     #optimize-btn {
         height: 1;
@@ -1380,8 +1389,8 @@ class CutListApp(App[None]):
             pl_tbl.clear()
             if self.solution.cut_mode == "guillotine" and self.settings.trim > 0:
                 cut_prep.update(
-                    f"Prep: Trim {format_length(self.settings.trim, MM)} mm off all 4 edges → Blank "
-                    f"{format_length(sp.usable_w, MM)}×{format_length(sp.usable_h, MM)} mm"
+                    f"Prep: cuts 1–4 trim {format_length(self.settings.trim, MM)} mm off top, bottom, "
+                    f"left & right edges → Blank {format_length(sp.usable_w, MM)}×{format_length(sp.usable_h, MM)} mm"
                 )
                 cut_prep.display = True
             elif self.solution.cut_mode != "guillotine":
@@ -1908,6 +1917,10 @@ class CutListApp(App[None]):
     def _desc_style(desc: str) -> str:
         if desc.startswith("PART "):
             return "bold #80ed99"
+        if desc.startswith("Trim ("):
+            return "bold #ff9f6b"
+        if desc.startswith("Blank ("):
+            return "bold #4cc9f0"
         if desc.startswith("Offcut"):
             return "#8fa3bf"
         return "#5c677d"

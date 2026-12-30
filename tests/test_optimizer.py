@@ -17,9 +17,15 @@ def simulate_sheet_cuts(sheet, kerf: float):
     * At the end, remaining uncut workpieces in the map is empty and the exact
       set of produced part rectangles matches sheet.placements.
     """
-    pieces: dict[str, tuple[float, float, float, float]] = {
-        root_workpiece_id(sheet): (sheet.usable_x, sheet.usable_y, sheet.usable_w, sheet.usable_h)
-    }
+    has_trim = any(
+        step.kerf == 0 and (step.first_desc.startswith("Trim (") or step.second_desc.startswith("Trim ("))
+        for step in sheet.cuts
+    )
+    pieces: dict[str, tuple[float, float, float, float]] = (
+        {"Sheet": (0.0, 0.0, sheet.stock.length, sheet.stock.width)}
+        if has_trim
+        else {root_workpiece_id(sheet): (sheet.usable_x, sheet.usable_y, sheet.usable_w, sheet.usable_h)}
+    )
     produced: list[tuple[float, float, float, float]] = []
 
     for step in sheet.cuts:
@@ -28,15 +34,16 @@ def simulate_sheet_cuts(sheet, kerf: float):
         assert math.isclose(w, step.workpiece_w, abs_tol=1e-3), f"Cut {step.number} width mismatch: {w} vs {step.workpiece_w}"
         assert math.isclose(h, step.workpiece_h, abs_tol=1e-3), f"Cut {step.number} height mismatch: {h} vs {step.workpiece_h}"
 
+        k = step.kerf
         if step.direction == "V":
             assert -EPS <= step.offset <= w + EPS, f"Cut {step.number} offset {step.offset} outside width {w}"
             r1 = (x, y, min(w, max(0.0, step.offset)), h)
-            rx = min(x + w, x + step.offset + kerf)
+            rx = min(x + w, x + step.offset + k)
             r2 = (rx, y, max(0.0, x + w - rx), h)
         else:
             assert -EPS <= step.offset <= h + EPS, f"Cut {step.number} offset {step.offset} outside height {h}"
             r1 = (x, y, w, min(h, max(0.0, step.offset)))
-            by = min(y + h, y + step.offset + kerf)
+            by = min(y + h, y + step.offset + k)
             r2 = (x, by, w, max(0.0, y + h - by))
 
         for desc, rect, new_id in (
@@ -284,3 +291,39 @@ def test_price_tiebreak_and_zero_price_valid():
     sol = optimize(stocks, parts, Settings(kerf=3, optimize_for="price", effort="fast"))
     assert sol.unplaced_count == 0
     assert sol.total_price == 0.0
+
+
+def test_edge_trim_cuts_include_top_bottom_left_right():
+    """Every trimmed edge (including top and left) has an explicit cut step."""
+    stocks = [Stock("Ply", 1000, 600, 1)]
+    parts = [Part("A", 300, 200, 4)]
+    trim = 20.0
+    sol = optimize(stocks, parts, Settings(kerf=3.0, trim=trim, effort="fast"))
+    sp = sol.sheets[0]
+    cuts = sp.cuts
+    assert len(cuts) >= 4
+
+    # First four steps remove top, bottom, left, right trim bands.
+    top, bottom, left, right = cuts[:4]
+    assert top.direction == "H" and top.cut_position_global() == pytest.approx(trim)
+    assert top.first_desc.startswith("Trim (") and top.second_new_id == "A"
+
+    assert bottom.direction == "H" and bottom.cut_position_global() == pytest.approx(600 - trim)
+    assert bottom.second_desc.startswith("Trim (") and bottom.first_new_id == "B"
+
+    assert left.direction == "V" and left.cut_position_global() == pytest.approx(trim)
+    assert left.first_desc.startswith("Trim (") and left.second_new_id == "C"
+
+    assert right.direction == "V" and right.cut_position_global() == pytest.approx(1000 - trim)
+    assert right.second_desc.startswith("Trim (") and right.first_new_id == root_workpiece_id(sp)
+
+    # Remaining cuts operate on the trimmed blank.
+    assert cuts[4].workpiece_id == root_workpiece_id(sp)
+    assert cuts[4].workpiece_x == pytest.approx(trim)
+    assert cuts[4].workpiece_y == pytest.approx(trim)
+    assert cuts[4].workpiece_w == pytest.approx(1000 - 2 * trim)
+    assert cuts[4].workpiece_h == pytest.approx(600 - 2 * trim)
+
+    # No trim cuts when trim is zero.
+    clean = optimize(stocks, parts, Settings(kerf=3.0, trim=0.0, effort="fast"))
+    assert not any("Trim (" in c.first_desc or "Trim (" in c.second_desc for c in clean.sheets[0].cuts)

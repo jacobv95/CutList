@@ -760,16 +760,32 @@ class CutDiagram(Widget):
         self, step: CutStep, tx0: int, ty0: int, tx1: int, ty1: int, scale_x: float, scale_y: float
     ) -> tuple[str, int, int, int] | None:
         """Compute red-line pixel span directly from mm coordinates (fallback)."""
-        if tx1 <= tx0 or ty1 <= ty0:
+        if tx1 <= tx0 or ty1 <= ty0 or self.sheet is None:
             return None
+        # Edge-trim cuts run across the full sheet edge, including the trim corners.
+        is_trim = step.kerf <= 1e-6 and (
+            step.first_desc.startswith("Trim (") or step.second_desc.startswith("Trim (")
+        )
+        if is_trim:
+            full_w = max(tx1, int(round(self.sheet.stock.length * scale_x)))
+            full_h = max(ty1, int(round(self.sheet.stock.width * scale_y)))
+            if step.direction == "V":
+                col = max(0, min(full_w - 1, int(round((step.workpiece_x + step.offset) * scale_x))))
+                y0 = max(0, min(full_h - 1, int(round(step.workpiece_y * scale_y))))
+                y1 = max(y0 + 1, min(full_h, int(round((step.workpiece_y + step.workpiece_h) * scale_y))))
+                return ("V", col, y0, y1)
+            row = max(0, min(full_h - 1, int(round((step.workpiece_y + step.offset) * scale_y))))
+            x0 = max(0, min(full_w - 1, int(round(step.workpiece_x * scale_x))))
+            x1 = max(x0 + 1, min(full_w, int(round((step.workpiece_x + step.workpiece_w) * scale_x))))
+            return ("H", row, x0, x1)
         if step.direction == "V":
             cx_mm = step.workpiece_x + step.offset + max(0.0, step.kerf) / 2.0
-            col = max(tx0, min(tx1 - 1, int(cx_mm * scale_x)))
+            col = max(tx0, min(tx1 - 1, int(round(cx_mm * scale_x))))
             y0 = max(ty0, min(ty1, int(round(step.workpiece_y * scale_y))))
             y1 = max(y0 + 1, min(ty1, int(round((step.workpiece_y + step.workpiece_h) * scale_y))))
             return ("V", col, y0, y1)
         cy_mm = step.workpiece_y + step.offset + max(0.0, step.kerf) / 2.0
-        row = max(ty0, min(ty1 - 1, int(cy_mm * scale_y)))
+        row = max(ty0, min(ty1 - 1, int(round(cy_mm * scale_y))))
         x0 = max(tx0, min(tx1, int(round(step.workpiece_x * scale_x))))
         x1 = max(x0 + 1, min(tx1, int(round((step.workpiece_x + step.workpiece_w) * scale_x))))
         return ("H", row, x0, x1)

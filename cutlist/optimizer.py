@@ -372,10 +372,60 @@ def root_workpiece_id(sheet: SheetPlan) -> str:
     return "Sheet"
 
 
+def _edge_trim_steps(sheet: SheetPlan, unit: str = MM) -> list[CutStep]:
+    """Explicit guillotine cuts that strip the trim band off all four sheet edges.
+
+    Kerf is already inside each removed trim strip so the remaining Blank matches
+    the usable area ``(usable_x, usable_y, usable_w, usable_h)`` exactly.
+    """
+    L, W = sheet.stock.length, sheet.stock.width
+    ux, uy, uw, uh = sheet.usable_x, sheet.usable_y, sheet.usable_w, sheet.usable_h
+    t_left, t_top = ux, uy
+    t_right = max(0.0, L - (ux + uw))
+    t_bottom = max(0.0, W - (uy + uh))
+    if max(t_left, t_top, t_right, t_bottom) <= EPS:
+        return []
+
+    def fmt(v: float) -> str:
+        return format_length(v, unit)
+
+    root_label = root_workpiece_id(sheet)
+    return [
+        # 1. Top edge: horizontal cut at y = t_top across the full sheet width.
+        CutStep(
+            1, "Sheet", L, W, "H", t_top, 0.0,
+            f"Trim ({fmt(L)}×{fmt(t_top)})",
+            f"A ({fmt(L)}×{fmt(W - t_top)})",
+            None, "A", 0.0, 0.0,
+        ),
+        # 2. Bottom edge: horizontal cut on A at local y = uh (global W - t_bottom).
+        CutStep(
+            2, "A", L, W - t_top, "H", uh, 0.0,
+            f"B ({fmt(L)}×{fmt(uh)})",
+            f"Trim ({fmt(L)}×{fmt(t_bottom)})",
+            "B", None, 0.0, t_top,
+        ),
+        # 3. Left edge: vertical cut on B at local x = t_left (left of leftmost panels).
+        CutStep(
+            3, "B", L, uh, "V", t_left, 0.0,
+            f"Trim ({fmt(t_left)}×{fmt(uh)})",
+            f"C ({fmt(L - t_left)}×{fmt(uh)})",
+            None, "C", 0.0, t_top,
+        ),
+        # 4. Right edge: vertical cut on C at local x = uw (global L - t_right).
+        CutStep(
+            4, "C", L - t_left, uh, "V", uw, 0.0,
+            f"{root_label} ({fmt(uw)}×{fmt(uh)})",
+            f"Trim ({fmt(t_right)}×{fmt(uh)})",
+            root_label, None, t_left, t_top,
+        ),
+    ]
+
+
 def build_cut_steps(sheet: SheetPlan, kerf: float, unit: str = MM) -> list[CutStep]:
     """Convert a guillotine cut tree into an ordered, executable cut list."""
-    steps: list[CutStep] = []
-    counter = 0
+    steps: list[CutStep] = _edge_trim_steps(sheet, unit)
+    counter = 3 if steps else 0
     root_label = root_workpiece_id(sheet)
 
     def fmt(v: float) -> str:
